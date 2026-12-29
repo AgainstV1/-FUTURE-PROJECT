@@ -14,10 +14,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -73,6 +77,7 @@ fun DeviceAdaptationPanelContent(
     profile: AdaptationProfileEntity,
     telemetry: DeviceTelemetry,
     onSave: (AdaptationProfileEntity) -> Unit,
+    onClose: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val extra = LocalKelvinColors.current
@@ -96,13 +101,24 @@ fun DeviceAdaptationPanelContent(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 12.dp)
     ) {
-        Text(
-            text = "Device Adaptation",
-            style = MaterialTheme.typography.headlineMedium
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Device Adaptation",
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.weight(1f)
+            )
+            if (onClose != null) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close Device Adaptation panel")
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Tune Kelvin around your phone's real hardware. Safe layout improvements apply right away; major redesigns ask first.",
+            text = "Tune Kelvin around your phone or tablet's real hardware. Safe layout improvements apply right away; major redesigns ask first.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -141,7 +157,7 @@ fun DeviceAdaptationPanelContent(
         OutlinedTextField(
             value = phoneModel,
             onValueChange = { phoneModel = it },
-            label = { Text("Exact phone model") },
+            label = { Text("Exact device model") },
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth().testTag("adaptation_phone_input")

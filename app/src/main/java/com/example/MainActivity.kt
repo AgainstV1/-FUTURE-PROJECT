@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -89,7 +92,7 @@ private fun KelvinAppRoot(viewModel: KelvinMainViewModel) {
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val toast by viewModel.toastMessage.collectAsStateWithLifecycle()
 
-    var currentDestination by remember { mutableStateOf(KelvinDestination.CHAT) }
+    var currentDestination by rememberSaveable { mutableStateOf(KelvinDestination.CHAT) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showAdaptationSheet by remember { mutableStateOf(false) }
 
@@ -196,14 +199,20 @@ private fun KelvinAppRoot(viewModel: KelvinMainViewModel) {
                             color = MaterialTheme.colorScheme.background,
                             modifier = Modifier.width(340.dp)
                         ) {
-                            Column(modifier = Modifier.fillMaxSize()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .statusBarsPadding()
+                                    .navigationBarsPadding()
+                            ) {
                                 DeviceAdaptationPanelContent(
                                     profile = adaptation,
                                     telemetry = telemetry,
                                     onSave = {
                                         viewModel.saveAdaptation(it)
                                         showAdaptationSheet = false
-                                    }
+                                    },
+                                    onClose = { showAdaptationSheet = false }
                                 )
                             }
                         }

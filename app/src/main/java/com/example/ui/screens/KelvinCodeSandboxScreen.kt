@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -210,7 +211,7 @@ fun KelvinCodeSandboxScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.width(96.dp)
+                                modifier = Modifier.widthIn(min = 64.dp, max = 180.dp)
                             )
                             Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Switch model", modifier = Modifier.size(16.dp))
                         }

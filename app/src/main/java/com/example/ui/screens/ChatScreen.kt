@@ -599,7 +599,7 @@ private fun WelcomeHomeCard(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.widthIn(max = 520.dp)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.widthIn(max = 680.dp)) {
                 AsyncImage(
                     model = R.drawable.img_kelvin_welcome,
                     contentDescription = "Kelvin warm studio welcome artwork",
@@ -629,7 +629,7 @@ private fun WelcomeHomeCard(
 
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 680.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Surface(
@@ -671,7 +671,7 @@ private fun WelcomeHomeCard(
                     color = extra.elevatedCard,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 520.dp)
+                        .widthIn(max = 680.dp)
                         .border(1.dp, extra.hairline, RoundedCornerShape(22.dp))
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
