@@ -1,0 +1,6 @@
+{
+  "name": "Kelvin",
+  "description": "Calm consumer-minimal AI workstation with a real-time Hugging Face model hub, one-tap downloads, BYOK & local-server chat/agent modes, Orchestrator telemetry, Device Adaptation, and optional Google Sign-In cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
