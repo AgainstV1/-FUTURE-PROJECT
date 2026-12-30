@@ -43,6 +43,7 @@ import com.example.data.model.KelvinDestination
 import com.example.data.model.ThemePosture
 import com.example.data.model.WorkspaceMode
 import com.example.data.model.safeEnum
+import com.example.data.sync.currentFirebaseEmailOrNull
 import com.example.ui.KelvinAppContainer
 import com.example.ui.KelvinMainViewModel
 import com.example.ui.components.DeviceAdaptationPanelContent
@@ -61,19 +62,16 @@ import com.example.ui.screens.OrchestratorScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.KelvinTheme
 import com.example.ui.theme.LocalKelvinColors
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val container = KelvinAppContainer(applicationContext)
         setContent {
             val viewModel: KelvinMainViewModel = viewModel(
                 factory = viewModelFactory {
-                    initializer { KelvinMainViewModel(container) }
+                    initializer { KelvinMainViewModel(KelvinAppContainer(applicationContext)) }
                 }
             )
             KelvinAppRoot(viewModel = viewModel)
@@ -91,6 +89,7 @@ private fun KelvinAppRoot(viewModel: KelvinMainViewModel) {
     val downloaded by viewModel.modelsViewModel.downloadedModels.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val toast by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
     var currentDestination by rememberSaveable { mutableStateOf(KelvinDestination.CHAT) }
     var showModelPicker by remember { mutableStateOf(false) }
@@ -101,7 +100,7 @@ private fun KelvinAppRoot(viewModel: KelvinMainViewModel) {
     val scope = rememberCoroutineScope()
     val activeModelLabel = selectableModels.firstOrNull { it.id == selectedModelId }?.label ?: "Choose a model"
     val completedCount = downloaded.count { it.status == DownloadStatus.COMPLETED.name }
-    val signedInEmail = remember(currentDestination, toast) { Firebase.auth.currentUser?.email }
+    val signedInEmail = remember(context, currentDestination, toast) { currentFirebaseEmailOrNull(context) }
 
     LaunchedEffect(toast) {
         toast?.let {
@@ -121,7 +120,7 @@ private fun KelvinAppRoot(viewModel: KelvinMainViewModel) {
         val extra = LocalKelvinColors.current
         androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isExpanded = maxWidth >= 840.dp
-            val isMedium = maxWidth in 600.dp..839.dp
+            val isMedium = !isExpanded && maxWidth >= 600.dp
 
             val contentScaffold: @Composable (Modifier) -> Unit = { mod ->
                 Scaffold(

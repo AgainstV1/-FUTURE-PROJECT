@@ -1,7 +1,6 @@
 package com.example.data.sync
 
 import android.content.Context
-import com.example.R
 import com.example.data.local.KelvinDao
 import com.example.data.local.KelvinPrefsState
 import com.example.data.model.AdaptationProfileEntity
@@ -9,8 +8,6 @@ import com.example.data.model.AvoidListEntity
 import com.example.data.model.ChatMessageEntity
 import com.example.data.model.ConversationEntity
 import com.example.data.model.MemoryEntity
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
@@ -23,20 +20,28 @@ import kotlinx.coroutines.tasks.await
  * Never syncs API keys, HF tokens, or large model binary weights.
  */
 class CloudSyncRepository(
-    private val db: FirebaseFirestore,
-    private val dao: KelvinDao
+    private val dbProvider: () -> FirebaseFirestore?,
+    private val dao: KelvinDao,
+    private val userIdProvider: () -> String? = { currentFirebaseUserOrNull()?.uid }
 ) {
-    constructor(context: Context, dao: KelvinDao) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        ),
-        dao
+    constructor(db: FirebaseFirestore, dao: KelvinDao) : this(
+        dbProvider = { db },
+        dao = dao
     )
 
-    private val auth = Firebase.auth
+    constructor(context: Context, dao: KelvinDao) : this(
+        dbProvider = { firebaseFirestoreOrNull(context.applicationContext) },
+        dao = dao,
+        userIdProvider = { currentFirebaseUserOrNull(context.applicationContext)?.uid }
+    )
+
+    private fun requireDatabase(): FirebaseFirestore =
+        dbProvider() ?: throw IllegalStateException(
+            "Cloud sync is unavailable in this build (Firebase is not configured). Your data remains safely on this device."
+        )
 
     private fun requireUserId(): String =
-        auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+        userIdProvider()?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Sign in with Google before syncing with the cloud.")
 
     suspend fun pushSnapshot(prefs: KelvinPrefsState): Result<String> {
@@ -48,6 +53,7 @@ class CloudSyncRepository(
 
         val rootPath = "users/$uid"
         return try {
+            val db = requireDatabase()
             val conversations = dao.observeConversations().first()
             var syncedCount = 0
 
@@ -197,6 +203,7 @@ class CloudSyncRepository(
         }
         val rootPath = "users/$uid/conversations"
         return try {
+            val db = requireDatabase()
             val convSnap = db.collection("users").document(uid).collection("conversations").get().await()
             var pulled = 0
             for (doc in convSnap.documents) {

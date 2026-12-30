@@ -55,14 +55,14 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.remote.GitHubRepoItem
+import com.example.data.sync.currentFirebaseUserOrNull
+import com.example.data.sync.isFirebaseInitialized
 import com.example.data.sync.onGoogleSignInClicked
 import com.example.data.sync.signOutGoogle
 import com.example.ui.KelvinMainViewModel
 import com.example.ui.components.rememberDeviceCredentialLauncher
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalKelvinColors
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
 @Composable
@@ -329,7 +329,8 @@ fun DataSyncScreen(viewModel: KelvinMainViewModel) {
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    val cloudSyncConfigured = remember(context) { isFirebaseInitialized(context) }
+    var currentUser by remember { mutableStateOf(currentFirebaseUserOrNull(context)) }
     var isSigningIn by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -366,12 +367,27 @@ fun DataSyncScreen(viewModel: KelvinMainViewModel) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Optional Google Cloud Sync", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                currentUser?.email ?: "Off · Strictly local storage",
+                                when {
+                                    currentUser != null -> currentUser?.email ?: "Connected"
+                                    !cloudSyncConfigured -> "Local-only build · Firebase not configured"
+                                    else -> "Off · Strictly local storage"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        TagBadge(if (currentUser != null) "Connected" else "Local", emphasized = currentUser != null)
+                        TagBadge(
+                            text = if (currentUser != null) "Connected" else "Local",
+                            emphasized = currentUser != null
+                        )
+                    }
+
+                    if (!cloudSyncConfigured && currentUser == null) {
+                        Text(
+                            "This build was compiled without google-services.json, so optional Google Cloud Sync is disabled. All chats, memories, and settings work offline on this device.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
 
                     if (currentUser == null) {
@@ -384,7 +400,7 @@ fun DataSyncScreen(viewModel: KelvinMainViewModel) {
                                     scope = scope,
                                     onAuthSuccess = {
                                         isSigningIn = false
-                                        currentUser = Firebase.auth.currentUser
+                                        currentUser = currentFirebaseUserOrNull(context)
                                         viewModel.emitToast("Signed in with Google for optional sync")
                                     },
                                     onAuthError = { msg ->
@@ -394,14 +410,14 @@ fun DataSyncScreen(viewModel: KelvinMainViewModel) {
                                     onAuthCancelled = { isSigningIn = false }
                                 )
                             },
-                            enabled = !isSigningIn,
+                            enabled = !isSigningIn && cloudSyncConfigured,
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.fillMaxWidth().testTag("google_sign_in_button")
                         ) {
                             if (isSigningIn) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
                             } else {
-                                Text("Sign in with Google")
+                                Text(if (cloudSyncConfigured) "Sign in with Google" else "Cloud Sync unavailable (local-only build)")
                             }
                         }
                     } else {
