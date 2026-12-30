@@ -1,5 +1,8 @@
 package com.example.data.remote
 
+import com.example.data.localai.LocalChatMessage
+import com.example.data.localai.LocalModelEngine
+import com.example.data.localai.LocalModelState
 import com.example.data.model.ChatMessageEntity
 import com.example.data.model.MessageRole
 import com.example.data.model.ProviderConfigEntity
@@ -63,6 +66,28 @@ class InferenceRouter(private val keyVault: SecureKeyVault) {
 
         val effectiveHistory = if (provider.historySharingEnabled) history else history.takeLast(1)
 
+        // A downloaded model loaded by Kelvin's own background service answers in-process.
+        if (type == ProviderType.LOCAL_OPENAI && LocalModelEngine.isReady) {
+            return@withContext try {
+                val localMessages = effectiveHistory.map { msg ->
+                    LocalChatMessage(
+                        role = if (safeEnum(msg.role, MessageRole.USER) == MessageRole.USER) "user" else "assistant",
+                        content = msg.content
+                    )
+                }
+                val generation = LocalModelEngine.complete(localMessages, systemPrompt, maxTokens = 512)
+                InferenceResult.Success(
+                    text = generation.text.trim(),
+                    modelLabel = modelName.ifBlank { "local" }
+                )
+            } catch (e: Exception) {
+                InferenceResult.OutageOrError(
+                    message = e.localizedMessage ?: "Local model inference failed.",
+                    isNetworkOutage = false
+                )
+            }
+        }
+
         try {
             val replyText = when (type) {
                 ProviderType.LOCAL_OPENAI,
@@ -102,6 +127,14 @@ class InferenceRouter(private val keyVault: SecureKeyVault) {
             return@withContext ConnectionTestResult(
                 ok = false,
                 message = "No API key saved for ${provider.displayName}."
+            )
+        }
+
+        if (type == ProviderType.LOCAL_OPENAI && LocalModelEngine.isReady) {
+            val ready = LocalModelEngine.state.value as LocalModelState.Ready
+            return@withContext ConnectionTestResult(
+                ok = true,
+                message = "Kelvin local engine · ${ready.info.displayName} · ${ready.info.runtimeId} · port ${ready.port}"
             )
         }
 

@@ -18,3 +18,22 @@ Calm, local-first Android AI workstation supporting phones, foldables, and table
 - **Medium (`600–839dp`)**: Persistent scrollable navigation rail with two-column cards.
 - **Expanded (`≥ 840dp`)**: Persistent left sidebar, split-pane **Kelvin Code** terminal sandbox + file editor, inline model details pane in **Models**, docked right **Device Adaptation** panel, and two-column grids across Settings, Models, Orchestrator, and Community.
 - Explicit multi-screen and resizeable split-screen/freeform support declared in `AndroidManifest.xml`.
+
+## On-device local models (background service)
+
+Downloaded models run inside Kelvin itself — no Ollama, no Termux server needed.
+
+- **Started on demand.** Picking a downloaded model (or tapping **Run on device** in
+  **Models → Downloaded**) starts `LocalModelService`, a foreground service with a
+  notification (and a **Stop** action). It loads the weights, serves them on
+  `http://127.0.0.1:11434/v1/` (OpenAI-compatible: `/v1/models`,
+  `/v1/chat/completions`, `/health`), and answers chat in-process.
+- **Runtimes.** GGUF files go to **llama.cpp** (`dev.ffmpegkit-maintained:llama-android`),
+  which covers every architecture llama.cpp supports. `.litertlm` and `.task` files go
+  to **LiteRT-LM** (`com.google.ai.edge.litertlm:litertlm-android`, CPU backend).
+  ONNX and Safetensors files are not executable on a phone in this build and say so.
+- **Mixture-of-experts on low-RAM devices.** llama.cpp mmaps the GGUF, so all experts
+  stay in the file on disk and only the experts a token actually routes to are paged
+  into RAM. Kelvin reads the GGUF header to show the expert count and active experts per
+  token. Context size and thread count are chosen from the device's total RAM
+  (≤4 GB → 1024-token context, ≤6 GB → 2048, larger → 4096).

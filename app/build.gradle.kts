@@ -120,6 +120,9 @@ dependencies {
   implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  // On-device local inference: llama.cpp for GGUF, LiteRT-LM for .litertlm/.task
+  implementation(libs.llama.android)
+  implementation(libs.litertlm.android)
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

@@ -4,6 +4,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.device.DeviceTelemetry
 import com.example.data.local.KelvinPrefsState
+import com.example.data.localai.LocalModelEngine
+import com.example.data.localai.LocalModelServer
+import com.example.data.localai.LocalModelService
+import com.example.data.localai.LocalModelState
+import com.example.data.localai.LocalRuntimeRegistry
 import com.example.data.model.AdaptationProfileEntity
 import com.example.data.model.AgentActivityLogEntity
 import com.example.data.model.AgentTaskEntity
@@ -12,6 +17,7 @@ import com.example.data.model.AvoidListEntity
 import com.example.data.model.ChatMessageEntity
 import com.example.data.model.ConversationEntity
 import com.example.data.model.DownloadStatus
+import com.example.data.model.DownloadedModelEntity
 import com.example.data.model.ExecutionMode
 import com.example.data.model.LayoutDensity
 import com.example.data.model.MemoryEntity
@@ -39,6 +45,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -312,7 +319,35 @@ class KelvinMainViewModel(
             val label = selectableModels.value.firstOrNull { it.id == modelId }?.label ?: modelId
             logAction("MODEL_SELECT", "Switched responding model manually to $label", reversible = false)
             _pendingOutage.value = null
+            if (modelId.startsWith("downloaded:")) {
+                startLocalModelFor(modelId.removePrefix("downloaded:"))
+            }
         }
+    }
+
+    /** Launches Kelvin's background local-model service for a downloaded model record. */
+    private suspend fun startLocalModelFor(modelKey: String) {
+        val record = dao.getDownloadedModel(modelKey) ?: return
+        if (record.status != DownloadStatus.COMPLETED.name) return
+        if (LocalRuntimeRegistry.runtimeFor(record.format, record.localPath) == null) {
+            emitToast(LocalRuntimeRegistry.unsupportedReason(record.format))
+            return
+        }
+        LocalModelService.start(container.appContext, record.modelKey)
+    }
+
+    private suspend fun postLocalNote(convId: String, modelLabel: String, mode: ExecutionMode, note: String) {
+        dao.upsertMessage(
+            ChatMessageEntity(
+                id = "msg_${UUID.randomUUID().toString().take(8)}",
+                conversationId = convId,
+                role = MessageRole.AGENT.name,
+                content = note,
+                modelLabel = modelLabel,
+                executionMode = mode.name,
+                status = MessageStatus.PAUSED.name
+            )
+        )
     }
 
     fun openNewConversation(mode: WorkspaceMode, separateTab: Boolean) {
@@ -472,30 +507,65 @@ class KelvinMainViewModel(
 
             logAction("PROMPT_SENT", "Sent message to $modelLabel in ${mode.label} mode", reversible = true, taskId = taskId)
 
+            var localRecord: DownloadedModelEntity? = null
             if (currentModel == null || currentModel.isDownloadedFile || currentModel.providerConfigId == null) {
-                val note = if (currentModel?.isDownloadedFile == true) {
-                    "You selected downloaded file **${currentModel.label}** (${currentModel.subtitle}).\n\n" +
-                        "The weight file is saved locally on your device, and Kelvin keeps it without auto-deleting. " +
-                        "To run live chat inference against it, either connect a local OpenAI-compatible server (Ollama / Termux llama.cpp) " +
-                        "or select a BYOK cloud provider in **Settings**."
+                if (currentModel != null && currentModel.isDownloadedFile) {
+                    val modelKey = currentModel.id.removePrefix("downloaded:")
+                    val record = dao.getDownloadedModel(modelKey)
+                    if (record == null || record.status != DownloadStatus.COMPLETED.name) {
+                        postLocalNote(
+                            convId, modelLabel, mode,
+                            "The downloaded file for **${currentModel.label}** is not on this device any more. Download it again from **Models**."
+                        )
+                        return@launch
+                    }
+                    if (LocalRuntimeRegistry.runtimeFor(record.format, record.localPath) == null) {
+                        postLocalNote(
+                            convId, modelLabel, mode,
+                            "**${currentModel.label}** (${record.format}) cannot run on this device. ${LocalRuntimeRegistry.unsupportedReason(record.format)}"
+                        )
+                        return@launch
+                    }
+                    // Start the background service, then wait for the model to be ready.
+                    LocalModelService.start(container.appContext, record.modelKey)
+                    val settled = withTimeoutOrNull(120_000) {
+                        LocalModelEngine.state.first { state ->
+                            (state is LocalModelState.Ready && state.modelKey == record.modelKey) ||
+                                (state is LocalModelState.Failed && state.modelKey == record.modelKey)
+                        }
+                    }
+                    val state = settled ?: LocalModelEngine.state.value
+                    if (state !is LocalModelState.Ready) {
+                        val reason = (state as? LocalModelState.Failed)?.message
+                            ?: "The model did not finish loading in time."
+                        postLocalNote(
+                            convId, modelLabel, mode,
+                            "Could not start **${currentModel.label}** on this device: $reason"
+                        )
+                        return@launch
+                    }
+                    localRecord = record
                 } else {
-                    "No active inference endpoint is configured yet. Tap the **model pill** above to choose a BYOK cloud key (OpenAI, Gemini, Anthropic, Hugging Face) or a local server (Ollama / llama.cpp), or visit **Models** to download from Hugging Face."
-                }
-                dao.upsertMessage(
-                    ChatMessageEntity(
-                        id = "msg_${UUID.randomUUID().toString().take(8)}",
-                        conversationId = convId,
-                        role = MessageRole.AGENT.name,
-                        content = note,
-                        modelLabel = modelLabel,
-                        executionMode = mode.name,
-                        status = MessageStatus.PAUSED.name
+                    postLocalNote(
+                        convId, modelLabel, mode,
+                        "No active inference endpoint is configured yet. Tap the **model pill** above to choose a BYOK cloud key (OpenAI, Gemini, Anthropic, Hugging Face) or a local server (Ollama / llama.cpp), or visit **Models** to download from Hugging Face."
                     )
-                )
-                return@launch
+                    return@launch
+                }
             }
 
-            val provider = dao.getProvider(currentModel.providerConfigId) ?: return@launch
+            val provider = if (localRecord != null) {
+                ProviderConfigEntity(
+                    id = "kelvin_local_engine",
+                    providerType = ProviderType.LOCAL_OPENAI.name,
+                    displayName = "Kelvin local engine",
+                    baseUrl = "http://127.0.0.1:${LocalModelEngine.port ?: LocalModelServer.DEFAULT_PORT}/v1/",
+                    defaultModelId = localRecord.fileName,
+                    enabled = true
+                )
+            } else {
+                dao.getProvider(currentModel?.providerConfigId ?: "") ?: return@launch
+            }
             _isSending.value = true
             try {
                 val history = dao.getMessagesForConversation(convId)

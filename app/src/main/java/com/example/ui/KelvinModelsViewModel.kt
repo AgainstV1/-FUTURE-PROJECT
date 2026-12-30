@@ -3,6 +3,7 @@ package com.example.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.device.CompatibilityAssessment
+import com.example.data.localai.LocalModelService
 import com.example.data.device.DeviceTelemetry
 import com.example.data.model.DownloadedModelEntity
 import com.example.data.model.HfModelCategory
@@ -248,6 +249,17 @@ class KelvinModelsViewModel(
     fun cancelDownload(modelKey: String) {
         container.downloadManager.cancelDownload(modelKey)
         onToast("Download paused")
+    }
+
+    /** Starts the foreground local-model service for a downloaded model record. */
+    fun runOnDevice(modelKey: String) {
+        LocalModelService.start(container.appContext, modelKey)
+        onToast("Starting local model on device…")
+    }
+
+    fun stopLocalModel() {
+        LocalModelService.stop(container.appContext)
+        onToast("Local model stopped")
     }
 
     fun deleteDownloadedModel(modelKey: String) {

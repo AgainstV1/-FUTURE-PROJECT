@@ -79,6 +79,9 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.device.DeviceTelemetry
 import com.example.data.device.formatBytes
+import com.example.data.localai.LocalModelEngine
+import com.example.data.localai.LocalModelState
+import com.example.data.localai.LocalRuntimeRegistry
 import com.example.data.model.DownloadStatus
 import com.example.data.model.DownloadedModelEntity
 import com.example.data.model.HfModelCategory
@@ -104,6 +107,7 @@ fun ModelsScreen(
     val pendingWarning by viewModel.pendingWarning.collectAsStateWithLifecycle()
     val resolvingId by viewModel.resolvingDownloadId.collectAsStateWithLifecycle()
     val downloaded by viewModel.downloadedModels.collectAsStateWithLifecycle()
+    val localModelState by LocalModelEngine.state.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val storageThreshold by viewModel.storageThreshold.collectAsStateWithLifecycle()
 
@@ -155,6 +159,9 @@ fun ModelsScreen(
                         downloaded = downloaded,
                         externalAvailable = telemetry.externalAvailable,
                         twoColumn = isTwoCol && !(isExpanded && detailState != null),
+                        localState = localModelState,
+                        onRunOnDevice = viewModel::runOnDevice,
+                        onStopLocal = viewModel::stopLocalModel,
                         onCancel = viewModel::cancelDownload,
                         onDelete = viewModel::deleteDownloadedModel,
                         onMoveTier = viewModel::moveStorageTier,
@@ -746,6 +753,9 @@ private fun DownloadedModelsTab(
     downloaded: List<DownloadedModelEntity>,
     externalAvailable: Boolean,
     twoColumn: Boolean,
+    localState: LocalModelState,
+    onRunOnDevice: (String) -> Unit,
+    onStopLocal: () -> Unit,
     onCancel: (String) -> Unit,
     onDelete: (String) -> Unit,
     onMoveTier: (String, String) -> Unit,
@@ -777,6 +787,9 @@ private fun DownloadedModelsTab(
                         DownloadedModelCard(
                             model = model,
                             externalAvailable = externalAvailable,
+                            localState = localState,
+                            onRunOnDevice = onRunOnDevice,
+                            onStopLocal = onStopLocal,
                             onCancel = onCancel,
                             onDelete = onDelete,
                             onMoveTier = onMoveTier,
@@ -792,6 +805,9 @@ private fun DownloadedModelsTab(
                 DownloadedModelCard(
                     model = model,
                     externalAvailable = externalAvailable,
+                    localState = localState,
+                    onRunOnDevice = onRunOnDevice,
+                    onStopLocal = onStopLocal,
                     onCancel = onCancel,
                     onDelete = onDelete,
                     onMoveTier = onMoveTier,
@@ -804,9 +820,74 @@ private fun DownloadedModelsTab(
 }
 
 @Composable
+private fun LocalModelRunRow(
+    model: DownloadedModelEntity,
+    localState: LocalModelState,
+    onRunOnDevice: (String) -> Unit,
+    onStopLocal: () -> Unit
+) {
+    val runnable = LocalRuntimeRegistry.isRunnable(model.format, model.localPath)
+    val ready = localState as? LocalModelState.Ready
+    val loading = localState as? LocalModelState.Loading
+    val failed = localState as? LocalModelState.Failed
+
+    when {
+        ready != null && ready.modelKey == model.modelKey -> {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Running on device · ${ready.info.runtimeId} · 127.0.0.1:${ready.port}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (ready.info.isMixtureOfExperts) {
+                    Text(
+                        text = "MoE: ${ready.info.expertCount} experts, ${ready.info.activeExpertsPerToken} active per token — only routed experts are in RAM",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (ready.info.notes.isNotBlank()) {
+                    Text(
+                        text = ready.info.notes,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(onClick = onStopLocal) { Text("Stop local model") }
+            }
+        }
+        loading != null && loading.modelKey == model.modelKey -> {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Loading ${loading.label} on device…", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        runnable -> {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Button(onClick = { onRunOnDevice(model.modelKey) }) { Text("Run on device") }
+                if (failed != null && failed.modelKey == model.modelKey) {
+                    Text(failed.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+        else -> {
+            Text(
+                text = LocalRuntimeRegistry.unsupportedReason(model.format),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
 private fun DownloadedModelCard(
     model: DownloadedModelEntity,
     externalAvailable: Boolean,
+    localState: LocalModelState,
+    onRunOnDevice: (String) -> Unit,
+    onStopLocal: () -> Unit,
     onCancel: (String) -> Unit,
     onDelete: (String) -> Unit,
     onMoveTier: (String, String) -> Unit,
@@ -876,6 +957,14 @@ private fun DownloadedModelCard(
                             modifier = Modifier.padding(10.dp)
                         )
                     }
+                }
+                if (model.status == DownloadStatus.COMPLETED.name) {
+                    LocalModelRunRow(
+                        model = model,
+                        localState = localState,
+                        onRunOnDevice = onRunOnDevice,
+                        onStopLocal = onStopLocal
+                    )
                 }
                 HorizontalDivider(color = extra.hairline)
                 Row(
