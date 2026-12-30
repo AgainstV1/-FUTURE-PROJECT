@@ -66,9 +66,6 @@ class KelvinSandboxViewModel(
     private val _isAgentBusy = MutableStateFlow(false)
     val isAgentBusy: StateFlow<Boolean> = _isAgentBusy.asStateFlow()
 
-    private val _pendingRmPath = MutableStateFlow<String?>(null)
-    val pendingRmPath: StateFlow<String?> = _pendingRmPath.asStateFlow()
-
     private val _pendingProposedEdits = MutableStateFlow<List<ProposedSandboxEdit>>(emptyList())
     val pendingProposedEdits: StateFlow<List<ProposedSandboxEdit>> = _pendingProposedEdits.asStateFlow()
 
@@ -104,9 +101,9 @@ class KelvinSandboxViewModel(
 
     fun runShellCommand(command: String) {
         scope.launch {
-            val mode = getExecutionMode()
-            val requireConfirm = mode != ExecutionMode.UNRESTRICTED
-            val result = engine.execute(command, requireConfirmForRm = requireConfirm)
+            // The terminal runs what the user typed — no per-command permission prompt.
+            // `undo` restores the workspace snapshot taken before every command.
+            val result = engine.execute(command)
             if (result.clearBuffer) {
                 _entries.value = listOf(
                     TerminalEntry(kind = TerminalLineKind.OUTPUT, text = "Terminal cleared. Workspace ~/kelvin_sandbox intact.")
@@ -117,43 +114,12 @@ class KelvinSandboxViewModel(
             result.snapshot?.let { snap ->
                 logAction("SANDBOX_EDIT", snap.description, true)
             }
-            result.changedFile?.let { rel ->
-                refreshWorkspace()
-                if (_selectedFilePath.value == rel) {
-                    reloadSelectedFile()
-                }
-            } ?: run {
-                _cwd.value = engine.relativeCwd()
-                _undoCount.value = engine.undoCount()
-            }
-            result.needsApprovalForRm?.let { path ->
-                _pendingRmPath.value = path
-            }
+            refreshWorkspace()
+            if (_selectedFilePath.value != null) reloadSelectedFile()
             result.askAgentPrompt?.let { prompt ->
                 sendToCodingAgent(prompt)
             }
         }
-    }
-
-    fun confirmPendingRm() {
-        val target = _pendingRmPath.value ?: return
-        _pendingRmPath.value = null
-        scope.launch {
-            val res = engine.deleteConfirmed(target)
-            _entries.value = _entries.value + res.entries
-            res.snapshot?.let { logAction("SANDBOX_DELETE", it.description, true) }
-            if (_selectedFilePath.value == res.changedFile) {
-                _selectedFilePath.value = null
-                _editorContent.value = ""
-                _editorDirty.value = false
-            }
-            refreshWorkspace()
-        }
-    }
-
-    fun dismissPendingRm() {
-        _pendingRmPath.value = null
-        appendEntry(TerminalLineKind.OUTPUT, "Cancelled delete.")
     }
 
     fun openFile(relativePath: String) {

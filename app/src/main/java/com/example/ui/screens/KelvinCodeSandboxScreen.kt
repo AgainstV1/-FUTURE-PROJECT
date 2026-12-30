@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -117,18 +119,15 @@ fun KelvinCodeSandboxScreen(
     val files by sandbox.files.collectAsStateWithLifecycle()
     val cwd by sandbox.cwd.collectAsStateWithLifecycle()
     val undoCount by sandbox.undoCount.collectAsStateWithLifecycle()
-    val totalSize by sandbox.totalSizeBytes.collectAsStateWithLifecycle()
     val selectedFilePath by sandbox.selectedFilePath.collectAsStateWithLifecycle()
     val editorContent by sandbox.editorContent.collectAsStateWithLifecycle()
     val editorDirty by sandbox.editorDirty.collectAsStateWithLifecycle()
     val agentMode by sandbox.agentMode.collectAsStateWithLifecycle()
     val isAgentBusy by sandbox.isAgentBusy.collectAsStateWithLifecycle()
-    val pendingRm by sandbox.pendingRmPath.collectAsStateWithLifecycle()
     val proposedEdits by sandbox.pendingProposedEdits.collectAsStateWithLifecycle()
 
     val selectableModels by viewModel.selectableModels.collectAsStateWithLifecycle()
     val selectedModelId by viewModel.selectedModelId.collectAsStateWithLifecycle()
-    val prefs by viewModel.prefs.collectAsStateWithLifecycle()
     val activeModelLabel = selectableModels.firstOrNull { it.id == selectedModelId }?.label ?: "Choose model"
 
     var inputText by remember { mutableStateOf("") }
@@ -219,12 +218,6 @@ fun KelvinCodeSandboxScreen(
                         }
                     }
 
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("sandbox_open_settings")
-                    ) {
-                        Icon(Icons.Outlined.Settings, contentDescription = "Open Settings for keys and endpoints")
-                    }
                 }
                 HorizontalDivider(color = extra.hairline)
             }
@@ -240,8 +233,6 @@ fun KelvinCodeSandboxScreen(
                         entries = entries,
                         cwd = cwd,
                         undoCount = undoCount,
-                        totalSize = totalSize,
-                        executionModeLabel = prefs.defaultExecutionMode.label,
                         agentMode = agentMode,
                         isAgentBusy = isAgentBusy,
                         proposedEdits = proposedEdits,
@@ -251,7 +242,6 @@ fun KelvinCodeSandboxScreen(
                             sandbox.submitInput(inputText)
                             inputText = ""
                         },
-                        onQuickCommand = { cmd -> sandbox.runShellCommand(cmd) },
                         onUndo = sandbox::runUndo,
                         onApplyEdit = sandbox::applyProposedEdit,
                         onDismissEdit = sandbox::dismissProposedEdit,
@@ -297,8 +287,6 @@ fun KelvinCodeSandboxScreen(
                             entries = entries,
                             cwd = cwd,
                             undoCount = undoCount,
-                            totalSize = totalSize,
-                            executionModeLabel = prefs.defaultExecutionMode.label,
                             agentMode = agentMode,
                             isAgentBusy = isAgentBusy,
                             proposedEdits = proposedEdits,
@@ -308,8 +296,7 @@ fun KelvinCodeSandboxScreen(
                                 sandbox.submitInput(inputText)
                                 inputText = ""
                             },
-                            onQuickCommand = { cmd -> sandbox.runShellCommand(cmd) },
-                            onUndo = sandbox::runUndo,
+                                onUndo = sandbox::runUndo,
                             onApplyEdit = sandbox::applyProposedEdit,
                             onDismissEdit = sandbox::dismissProposedEdit,
                             onDismissAllEdits = sandbox::dismissAllProposedEdits,
@@ -331,27 +318,6 @@ fun KelvinCodeSandboxScreen(
                 }
             }
         }
-    }
-
-    // Safe/Common Mode Delete Confirmation
-    pendingRm?.let { path ->
-        AlertDialog(
-            onDismissRequest = sandbox::dismissPendingRm,
-            icon = { Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = extra.warning) },
-            title = { Text("Delete \"$path\"?") },
-            text = {
-                Text("Kelvin is in ${prefs.defaultExecutionMode.label} mode and asks before deleting files inside ~/kelvin_sandbox.")
-            },
-            confirmButton = {
-                Button(
-                    onClick = sandbox::confirmPendingRm,
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = sandbox::dismissPendingRm) { Text("Cancel") }
-            }
-        )
     }
 
     if (showNewFileDialog) {
@@ -511,15 +477,12 @@ private fun TerminalPane(
     entries: List<TerminalEntry>,
     cwd: String,
     undoCount: Int,
-    totalSize: Long,
-    executionModeLabel: String,
     agentMode: Boolean,
     isAgentBusy: Boolean,
     proposedEdits: List<ProposedSandboxEdit>,
     inputText: String,
     onInputChange: (String) -> Unit,
     onSubmit: () -> Unit,
-    onQuickCommand: (String) -> Unit,
     onUndo: () -> Unit,
     onApplyEdit: (ProposedSandboxEdit) -> Unit,
     onDismissEdit: (ProposedSandboxEdit) -> Unit,
@@ -549,7 +512,7 @@ private fun TerminalPane(
             ) {
                 Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(SoftSage))
                 Text(
-                    text = "$cwd · ${formatBytes(totalSize)} · $executionModeLabel",
+                    text = cwd,
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                     color = WarmStone
                 )
@@ -698,34 +661,6 @@ private fun TerminalPane(
             }
         }
 
-        // Quick command chip bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(WalnutSurface)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf("ls", "tree", "status", "diff", "cat hello.py", "undo", "help", "clear").forEach { cmd ->
-                Surface(
-                    onClick = { onQuickCommand(cmd) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = DeepClayContainer,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .border(1.dp, HairlineDark, RoundedCornerShape(10.dp))
-                ) {
-                    Text(
-                        text = cmd,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = CreamParchment,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-            }
-        }
-
         HorizontalDivider(color = HairlineDark)
 
         // Prompt composer
@@ -832,42 +767,25 @@ private fun FileExplorerEditorPane(
         }
         HorizontalDivider(color = extra.hairline)
 
-        // File selector chips
-        Row(
+        // File list
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .heightIn(max = 132.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 2.dp)
         ) {
-            files.forEach { item ->
-                if (!item.isDirectory) {
-                    FilterChip(
-                        selected = item.relativePath == selectedPath,
-                        onClick = { onSelectFile(item.relativePath) },
-                        leadingIcon = { Icon(Icons.Outlined.Description, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                        label = {
-                            Text(
-                                item.relativePath,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily)
-                            )
-                        }
-                    )
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = extra.surfaceSoft
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Text(item.relativePath + "/", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
+            files.filter { !it.isDirectory }.forEach { item ->
+                val selected = item.relativePath == selectedPath
+                Text(
+                    text = item.relativePath,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectFile(item.relativePath) }
+                        .padding(vertical = 6.dp)
+                )
             }
         }
         HorizontalDivider(color = extra.hairline)
@@ -925,16 +843,5 @@ private fun FileExplorerEditorPane(
             )
         }
 
-        Surface(
-            color = extra.surfaceSoft,
-            modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
-        ) {
-            Text(
-                text = "App-private sandbox · Commands stay strictly inside ~/kelvin_sandbox (no unrestricted root shell).",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-            )
-        }
     }
 }

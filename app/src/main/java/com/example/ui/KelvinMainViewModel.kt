@@ -129,8 +129,19 @@ class KelvinMainViewModel(
     ) { provs, downloaded ->
         val list = mutableListOf<SelectableModel>()
 
-        // 1. Models on this device — the only thing a local user needs to pick.
-        downloaded.filter { it.status == DownloadStatus.COMPLETED.name }.forEach { m ->
+        // 1. Every downloaded model record — the only thing a local user needs to pick.
+        //    Records that are still downloading, paused, failed or not runnable stay
+        //    visible with their state instead of silently vanishing from the picker.
+        downloaded.forEach { m ->
+            val runnable = LocalRuntimeRegistry.isRunnable(m.format, m.localPath)
+            val statusLabel = when {
+                m.status == DownloadStatus.COMPLETED.name && runnable -> "On device"
+                m.status == DownloadStatus.COMPLETED.name -> "Can't run"
+                m.status == DownloadStatus.DOWNLOADING.name -> "Downloading"
+                m.status == DownloadStatus.PAUSED.name -> "Paused"
+                m.status == DownloadStatus.FAILED.name -> "Failed"
+                else -> m.status.lowercase()
+            }
             list.add(
                 SelectableModel(
                     id = "downloaded:${m.modelKey}",
@@ -138,7 +149,7 @@ class KelvinMainViewModel(
                     subtitle = "${m.fileName} · ${m.format}",
                     isLocal = true,
                     isDownloadedFile = true,
-                    runtimeStatus = if (LocalRuntimeRegistry.isRunnable(m.format, m.localPath)) "On device" else "Unsupported"
+                    runtimeStatus = statusLabel
                 )
             )
         }
@@ -582,10 +593,12 @@ class KelvinMainViewModel(
                     return@launch
                 }
                 if (record.status != DownloadStatus.COMPLETED.name) {
-                    postLocalNote(
-                        convId, modelLabel, mode,
-                        "**${record.repoId.substringAfter('/')}** is still downloading (${record.status.lowercase()}). Wait for it to finish, then send again."
-                    )
+                    val what = when (record.status) {
+                        DownloadStatus.FAILED.name -> "failed to download — open Models and download it again"
+                        DownloadStatus.PAUSED.name -> "is paused — resume it in Models"
+                        else -> "is still downloading — wait for it to finish"
+                    }
+                    postLocalNote(convId, modelLabel, mode, "**${record.repoId.substringAfter('/')}** $what.")
                     return@launch
                 }
                 if (LocalRuntimeRegistry.runtimeFor(record.format, record.localPath) == null) {

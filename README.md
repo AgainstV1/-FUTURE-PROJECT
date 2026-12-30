@@ -37,3 +37,14 @@ Downloaded models run inside Kelvin itself — no Ollama, no Termux server neede
   into RAM. Kelvin reads the GGUF header to show the expert count and active experts per
   token. Context size and thread count are chosen from the device's total RAM
   (≤4 GB → 1024-token context, ≤6 GB → 2048, larger → 4096).
+
+## Kelvin Code terminal
+
+Kelvin Code runs a real shell: a command goes to `/system/bin/sh -c` inside the
+app's private workspace (`filesDir/kelvin_sandbox`), not to a simulated command
+list. `help`, `clear`, `tree`, `status`, `diff`, `undo` and `ask <prompt>` are
+Kelvin built-ins; everything else is the device's own shell (toybox: ls, cat,
+grep, sed, awk, find, pipes, redirects). A workspace snapshot is taken before
+every command, so `undo` reverts it. Commands run without a per-command
+permission prompt. Android limits: the shell runs as the app's UID (no /sdcard,
+no root) and there is no PTY (no vim/top/interactive REPL).

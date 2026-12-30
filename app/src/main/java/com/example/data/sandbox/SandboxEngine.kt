@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStream
 import java.util.UUID
 
 enum class TerminalLineKind {
@@ -46,14 +47,24 @@ data class SandboxCommandResult(
     val clearBuffer: Boolean = false,
     val changedFile: String? = null,
     val snapshot: SandboxSnapshot? = null,
-    val askAgentPrompt: String? = null,
-    val needsApprovalForRm: String? = null
+    val askAgentPrompt: String? = null
 )
 
 /**
- * Isolated app-private terminal sandbox rooted at filesDir/kelvin_sandbox/.
- * Enforces canonical-path containment so commands can never read or write outside
- * the sandbox directory.
+ * A real shell inside the app's private storage.
+ *
+ * Every command that is not a Kelvin built-in (`help`, `tree`, `status`, `diff`,
+ * `undo`, `ask`, `clear`) is executed by `/system/bin/sh -c <command>` with the
+ * current directory set to `filesDir/kelvin_sandbox`. That is the device's real
+ * shell (Android's toybox utilities: ls, cat, grep, sed, awk, find, …), running as
+ * the app's own UID — not a simulator.
+ *
+ * Limits that come from Android, not from this code:
+ *  - the process runs as the app's UID, so it can only read/write app-owned storage
+ *    (no `/sdcard` outside the app's folders, no root);
+ *  - there is no PTY, so full-screen interactive programs (vim, top, less, a REPL
+ *    waiting on a TTY) cannot drive the screen — use non-interactive forms;
+ *  - each command is a fresh shell: `cd` is handled by this class so it persists.
  */
 class SandboxEngine(context: Context) {
     val rootDir: File = File(context.applicationContext.filesDir, "kelvin_sandbox").apply {
@@ -62,7 +73,7 @@ class SandboxEngine(context: Context) {
     var currentDir: File = rootDir
         private set
 
-    private val undoStack = ArrayDeque<SandboxSnapshot>()
+    private val undoStack = ArrayDeque<Map<String, ByteArray>>()
     var lastDiffText: String = "No edits recorded yet."
         private set
 
@@ -75,17 +86,16 @@ class SandboxEngine(context: Context) {
             File(rootDir, "README.md").writeText(
                 """
                 # Kelvin Code Sandbox
-                
-                Welcome to your isolated on-device coding workspace.
-                Try commands like `ls`, `tree`, `cat hello.py`, `grep Kelvin`,
-                or switch to Agent mode to plan and apply edits with your active model.
+
+                This is a real shell in the app's private storage.
+                Try: ls, cat hello.py, grep Kelvin, echo hi > note.txt, python3 (if installed).
                 """.trimIndent() + "\n"
             )
             File(rootDir, "hello.py").writeText(
                 """
                 def greet(name: str = "Kelvin") -> str:
                     return f"Hello from {name} sandbox!"
-                
+
                 if __name__ == "__main__":
                     print(greet())
                 """.trimIndent() + "\n"
@@ -122,7 +132,7 @@ class SandboxEngine(context: Context) {
 
     private fun resolveSafe(pathArg: String): File? {
         val cleaned = pathArg.trim().removePrefix("~/").removePrefix("/")
-        val candidate = if (pathArg.startsWith("~/") || pathArg.startsWith("/")) {
+        val candidate = if (pathArg.trim().startsWith("~/") || pathArg.trim().startsWith("/")) {
             File(rootDir, cleaned)
         } else {
             File(currentDir, pathArg.trim())
@@ -148,309 +158,195 @@ class SandboxEngine(context: Context) {
         val target = resolveSafe("~/$relativePath") ?: return@withContext null
         target.parentFile?.mkdirs()
         val prev = if (target.exists() && target.isFile) target.readText() else null
+        pushUndoSnapshot()
+        target.writeText(content)
         val snap = SandboxSnapshot(
             relativePath = relPathOf(target),
             previousContent = prev,
             description = if (prev == null) "Created ${relPathOf(target)}" else "Updated ${relPathOf(target)}"
         )
-        undoStack.addLast(snap)
-        target.writeText(content)
-        lastDiffText = buildSimpleDiff(snap.relativePath, prev, content)
+        lastDiffText = "written: ${snap.relativePath}"
         snap
     }
 
-    suspend fun deleteConfirmed(pathArg: String): SandboxCommandResult = withContext(Dispatchers.IO) {
-        val target = resolveSafe(pathArg)
-            ?: return@withContext SandboxCommandResult(
-                listOf(TerminalEntry(kind = TerminalLineKind.ERROR, text = "Blocked: path escapes sandbox root."))
-            )
-        if (!target.exists() || target == rootDir) {
-            return@withContext SandboxCommandResult(
-                listOf(TerminalEntry(kind = TerminalLineKind.ERROR, text = "rm: cannot remove '$pathArg'"))
-            )
-        }
-        val rel = relPathOf(target)
-        val snap = if (target.isFile) {
-            SandboxSnapshot(rel, target.readText(), "Deleted $rel").also { undoStack.addLast(it) }
-        } else null
-        target.deleteRecursively()
-        if (snap != null) lastDiffText = buildSimpleDiff(rel, snap.previousContent, null)
-        SandboxCommandResult(
-            entries = listOf(TerminalEntry(kind = TerminalLineKind.SUCCESS, text = "Removed $rel")),
-            changedFile = rel,
-            snapshot = snap
-        )
-    }
-
-    suspend fun execute(rawInput: String, requireConfirmForRm: Boolean): SandboxCommandResult =
+    suspend fun execute(rawInput: String, requireConfirmForRm: Boolean = false): SandboxCommandResult =
         withContext(Dispatchers.IO) {
             val trimmed = rawInput.trim()
             if (trimmed.isEmpty()) return@withContext SandboxCommandResult(emptyList())
 
             val echo = TerminalEntry(kind = TerminalLineKind.COMMAND, text = "${relativeCwd()} $ $trimmed")
-            val parts = splitFirstCommand(trimmed)
-            val cmd = parts.first.lowercase()
-            val rest = parts.second
+            val head = trimmed.substringBefore(' ').lowercase()
 
-            when (cmd) {
-                "clear", "cls" -> SandboxCommandResult(emptyList(), clearBuffer = true)
-
-                "help" -> SandboxCommandResult(
-                    listOf(
-                        echo,
-                        TerminalEntry(
-                            kind = TerminalLineKind.OUTPUT,
-                            text = """
-                                Kelvin Code Sandbox commands:
-                                  ls [path]              List directory entries
-                                  tree                   Show full workspace tree
-                                  pwd                    Print working directory
-                                  cd <dir>               Change directory inside sandbox
-                                  cat <file>             Read file with line numbers
-                                  touch <file>           Create empty file
-                                  mkdir <dir>            Create folder
-                                  write <file> <text>    Write content (undoable)
-                                  append <file> <text>   Append line (undoable)
-                                  grep <pattern>         Search text across sandbox
-                                  rm <path>              Delete file/dir (undoable for files)
-                                  diff                   Show last edit diff
-                                  undo                   Restore previous snapshot
-                                  status                 Workspace & disk summary
-                                  ask <prompt>           Ask active AI model with file context
-                                  clear                  Clear terminal output
-                            """.trimIndent()
-                        )
-                    )
-                )
-
-                "pwd" -> SandboxCommandResult(
-                    listOf(echo, TerminalEntry(kind = TerminalLineKind.OUTPUT, text = relativeCwd()))
-                )
-
-                "ls" -> {
-                    val target = if (rest.isBlank()) currentDir else resolveSafe(rest)
-                    if (target == null || !target.exists() || !target.isDirectory) {
-                        SandboxCommandResult(
-                            listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "ls: directory not found: $rest"))
-                        )
-                    } else {
-                        val items = target.listFiles().orEmpty()
-                            .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
-                        val out = if (items.isEmpty()) "(empty directory)" else items.joinToString("\n") { f ->
-                            if (f.isDirectory) "dir   ${f.name}/"
-                            else "file  ${f.name.padEnd(24)} ${f.length()} B"
-                        }
-                        SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.OUTPUT, text = out)))
-                    }
-                }
-
-                "tree" -> {
-                    val files = listAllFiles()
-                    val body = if (files.isEmpty()) "(empty sandbox)" else files.joinToString("\n") { item ->
-                        val depth = item.relativePath.count { it == File.separatorChar }
-                        val indent = "  ".repeat(depth) + "├─ "
-                        if (item.isDirectory) "$indent${item.name}/" else "$indent${item.name} (${item.sizeBytes} B)"
-                    }
-                    SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.OUTPUT, text = "~\n$body")))
-                }
-
-                "cd" -> {
-                    val destArg = rest.ifBlank { "~" }
-                    val target = resolveSafe(destArg)
-                    if (target == null || !target.exists() || !target.isDirectory) {
-                        SandboxCommandResult(
-                            listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "cd: invalid sandbox directory: $destArg"))
-                        )
-                    } else {
-                        currentDir = target
-                        SandboxCommandResult(
-                            listOf(echo, TerminalEntry(kind = TerminalLineKind.OUTPUT, text = "Now in ${relativeCwd()}"))
-                        )
-                    }
-                }
-
-                "cat" -> {
-                    if (rest.isBlank()) {
-                        SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "Usage: cat <file>")))
-                    } else {
-                        val target = resolveSafe(rest)
-                        if (target == null || !target.exists() || !target.isFile) {
-                            SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "cat: file not found: $rest")))
-                        } else {
-                            val numbered = target.readLines().mapIndexed { idx, line ->
-                                "${(idx + 1).toString().padStart(3)} | $line"
-                            }.joinToString("\n").ifEmpty { "(empty file)" }
-                            SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.OUTPUT, text = numbered)))
-                        }
-                    }
-                }
-
-                "mkdir" -> {
-                    if (rest.isBlank()) {
-                        SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "Usage: mkdir <dir>")))
-                    } else {
-                        val target = resolveSafe(rest)
-                        if (target == null) {
-                            SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "Blocked: path escapes sandbox.")))
-                        } else {
-                            target.mkdirs()
-                            SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.SUCCESS, text = "Created folder ${relPathOf(target)}/")))
-                        }
-                    }
-                }
-
-                "touch" -> {
-                    if (rest.isBlank()) {
-                        SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "Usage: touch <file>")))
-                    } else {
-                        val target = resolveSafe(rest)
-                        if (target == null) {
-                            SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "Blocked: path escapes sandbox.")))
-                        } else {
-                            target.parentFile?.mkdirs()
-                            if (!target.exists()) {
-                                target.writeText("")
-                                val snap = SandboxSnapshot(relPathOf(target), null, "Touched ${relPathOf(target)}")
-                                undoStack.addLast(snap)
-                                SandboxCommandResult(
-                                    listOf(echo, TerminalEntry(kind = TerminalLineKind.SUCCESS, text = "Created ${relPathOf(target)}")),
-                                    changedFile = relPathOf(target),
-                                    snapshot = snap
-                                )
-                            } else {
-                                target.setLastModified(System.currentTimeMillis())
-                                SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.OUTPUT, text = "Updated timestamp for ${relPathOf(target)}")))
-                            }
-                        }
-                    }
-                }
-
-                "write" -> {
-                    val split = splitFirstCommand(rest)
-                    val fileArg = split.first
-                    val content = split.second.replace("\\n", "\n")
-                    if (fileArg.isBlank()) {
-                        SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "Usage: write <file> <content>")))
-                    } else {
-                        val target = resolveSafe(fileArg)
-                        if (target == null) {
-                            SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "Blocked: path escapes sandbox.")))
-                        } else {
-                            val rel = relPathOf(target)
-                            val snap = writeFileDirect(rel, content + if (content.endsWith("\n")) "" else "\n")
-                            SandboxCommandResult(
-                                listOf(
-                                    echo,
-                                    TerminalEntry(kind = TerminalLineKind.SUCCESS, text = "Wrote ${content.length} chars to $rel (use `undo` to revert)")
-                                ),
-                                changedFile = rel,
-                                snapshot = snap
-                            )
-                        }
-                    }
-                }
-
-                "append" -> {
-                    val split = splitFirstCommand(rest)
-                    val fileArg = split.first
-                    val line = split.second.replace("\\n", "\n")
-                    val target = resolveSafe(fileArg)
-                    if (fileArg.isBlank() || target == null) {
-                        SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "Usage: append <file> <text>")))
-                    } else {
-                        val existing = if (target.exists() && target.isFile) target.readText() else ""
-                        val updated = if (existing.isEmpty() || existing.endsWith("\n")) "$existing$line\n" else "$existing\n$line\n"
-                        val rel = relPathOf(target)
-                        val snap = writeFileDirect(rel, updated)
-                        SandboxCommandResult(
-                            listOf(echo, TerminalEntry(kind = TerminalLineKind.SUCCESS, text = "Appended to $rel")),
-                            changedFile = rel,
-                            snapshot = snap
-                        )
-                    }
-                }
-
-                "grep" -> {
-                    if (rest.isBlank()) {
-                        SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "Usage: grep <pattern>")))
-                    } else {
-                        val hits = mutableListOf<String>()
-                        rootDir.walkTopDown().filter { it.isFile }.forEach { f ->
-                            val rel = relPathOf(f)
-                            f.readLines().forEachIndexed { idx, line ->
-                                if (line.contains(rest, ignoreCase = true)) {
-                                    hits.add("$rel:${idx + 1}: ${line.trim()}")
-                                }
-                            }
-                        }
-                        val output = if (hits.isEmpty()) "No matches for '$rest'." else hits.take(40).joinToString("\n")
-                        SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.OUTPUT, text = output)))
-                    }
-                }
-
-                "rm" -> {
-                    if (rest.isBlank()) {
-                        SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "Usage: rm <path>")))
-                    } else if (requireConfirmForRm) {
-                        SandboxCommandResult(
-                            entries = listOf(echo, TerminalEntry(kind = TerminalLineKind.OUTPUT, text = "Awaiting permission to delete '$rest'…")),
-                            needsApprovalForRm = rest
-                        )
-                    } else {
-                        val res = deleteConfirmed(rest)
-                        res.copy(entries = listOf(echo) + res.entries)
-                    }
-                }
-
-                "diff" -> SandboxCommandResult(
-                    listOf(echo, TerminalEntry(kind = TerminalLineKind.DIFF, text = lastDiffText))
-                )
-
-                "undo" -> {
-                    val snap = undoStack.removeLastOrNull()
-                    if (snap == null) {
-                        SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.OUTPUT, text = "Nothing to undo.")))
-                    } else {
-                        val target = File(rootDir, snap.relativePath)
-                        if (snap.previousContent == null) {
-                            target.delete()
-                        } else {
-                            target.parentFile?.mkdirs()
-                            target.writeText(snap.previousContent)
-                        }
-                        lastDiffText = "Reverted: ${snap.description}"
-                        SandboxCommandResult(
-                            listOf(echo, TerminalEntry(kind = TerminalLineKind.SUCCESS, text = "Reverted: ${snap.description}")),
-                            changedFile = snap.relativePath
-                        )
-                    }
-                }
-
-                "status" -> {
-                    val files = listAllFiles().filter { !it.isDirectory }
-                    val summary = "Sandbox: ~/kelvin_sandbox\nFiles: ${files.size} · Disk: ${totalSizeBytes()} B · Undo stack: ${undoStack.size}"
-                    SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.OUTPUT, text = summary)))
-                }
-
+            when (head) {
+                "clear", "cls" -> return@withContext SandboxCommandResult(emptyList(), clearBuffer = true)
+                "help" -> return@withContext SandboxCommandResult(listOf(echo, TerminalEntry(TerminalLineKind.OUTPUT, HELP_TEXT)))
+                "tree" -> return@withContext SandboxCommandResult(listOf(echo, TerminalEntry(TerminalLineKind.OUTPUT, treeText())))
+                "status" -> return@withContext SandboxCommandResult(listOf(echo, TerminalEntry(TerminalLineKind.OUTPUT, statusText())))
+                "diff" -> return@withContext SandboxCommandResult(listOf(echo, TerminalEntry(TerminalLineKind.DIFF, lastDiffText)))
+                "undo" -> return@withContext SandboxCommandResult(listOf(echo, TerminalEntry(TerminalLineKind.SUCCESS, undo())))
                 "ask", "/ask" -> {
-                    if (rest.isBlank()) {
-                        SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "Usage: ask <instruction>")))
+                    val prompt = trimmed.substringAfter(' ').trim()
+                    return@withContext if (prompt.isBlank()) {
+                        SandboxCommandResult(listOf(echo, TerminalEntry(TerminalLineKind.ERROR, "Usage: ask <instruction>")))
                     } else {
-                        SandboxCommandResult(entries = listOf(echo), askAgentPrompt = rest)
+                        SandboxCommandResult(listOf(echo), askAgentPrompt = prompt)
                     }
                 }
+            }
 
-                else -> SandboxCommandResult(
-                    listOf(
-                        echo,
-                        TerminalEntry(
-                            kind = TerminalLineKind.ERROR,
-                            text = "Unknown command '$cmd'. Type `help` or switch to Agent mode for natural language."
-                        )
+            // `cd` persists for following commands; a shell would forget it on exit.
+            var command = trimmed
+            if (head == "cd") {
+                val after = trimmed.removePrefix("cd").trim()
+                val dirArg = after.substringBefore("&&").trim().ifBlank { "~" }
+                val target = resolveSafe(dirArg)
+                if (target == null || !target.isDirectory) {
+                    return@withContext SandboxCommandResult(
+                        listOf(echo, TerminalEntry(TerminalLineKind.ERROR, "cd: no such directory: $dirArg"))
                     )
-                )
+                }
+                currentDir = target
+                val rest = if (after.contains("&&")) after.substringAfter("&&").trim() else ""
+                if (rest.isEmpty()) return@withContext SandboxCommandResult(listOf(echo))
+                command = rest
+            }
+
+            val before = captureWorkspace()
+            if (before != null) pushUndo(before)
+
+            val result = runShell(command)
+
+            val entries = mutableListOf(echo)
+            if (result.output.isNotBlank()) entries.add(TerminalEntry(TerminalLineKind.OUTPUT, result.output))
+            if (result.error.isNotBlank()) entries.add(TerminalEntry(TerminalLineKind.ERROR, result.error))
+            if (result.timedOut) {
+                entries.add(TerminalEntry(TerminalLineKind.ERROR, "Timed out after ${TIMEOUT_MS / 1000}s — stopped."))
+            } else if (result.exitCode != 0 && result.error.isBlank()) {
+                entries.add(TerminalEntry(TerminalLineKind.ERROR, "exit ${result.exitCode}"))
+            }
+            val changes = diffSummary(before)
+            if (changes.isNotBlank()) lastDiffText = changes
+            SandboxCommandResult(entries = entries)
+        }
+
+    private suspend fun runShell(command: String): ShellResult = withContext(Dispatchers.IO) {
+        val tmpDir = File(rootDir, ".tmp").apply { mkdirs() }
+        val builder = ProcessBuilder("/system/bin/sh", "-c", command)
+        builder.directory(currentDir)
+        builder.environment().apply {
+            put("HOME", rootDir.absolutePath)
+            put("PWD", currentDir.absolutePath)
+            put("TMPDIR", tmpDir.absolutePath)
+            put("PATH", "/system/bin:/system/xbin:/vendor/bin:/product/bin")
+            put("TERM", "dumb")
+            put("LANG", "C.UTF-8")
+        }
+
+        val process = runCatching { builder.start() }.getOrElse { e ->
+            return@withContext ShellResult("", e.localizedMessage ?: "Could not start /system/bin/sh", 127, false)
+        }
+
+        val out = StringBuilder()
+        val err = StringBuilder()
+        val outThread = Thread { drain(process.inputStream, out) }.apply { isDaemon = true; start() }
+        val errThread = Thread { drain(process.errorStream, err) }.apply { isDaemon = true; start() }
+        val waiter = Thread { runCatching { process.waitFor() } }.apply { isDaemon = true; start() }
+
+        waiter.join(TIMEOUT_MS)
+        val finished = !waiter.isAlive
+        if (!finished) {
+            if (android.os.Build.VERSION.SDK_INT >= 26) process.destroyForcibly() else process.destroy()
+        }
+        outThread.join(1500)
+        errThread.join(1500)
+
+        ShellResult(
+            output = out.toString().trimEnd(),
+            error = err.toString().trimEnd(),
+            exitCode = if (finished) runCatching { process.exitValue() }.getOrDefault(-1) else -1,
+            timedOut = !finished
+        )
+    }
+
+    private fun drain(input: InputStream, sink: StringBuilder) {
+        runCatching {
+            input.bufferedReader().use { reader ->
+                val buffer = CharArray(4096)
+                var total = 0
+                while (true) {
+                    val read = reader.read(buffer)
+                    if (read < 0) break
+                    if (total >= MAX_OUTPUT_CHARS) continue
+                    val take = minOf(read, MAX_OUTPUT_CHARS - total)
+                    sink.append(buffer, 0, take)
+                    total += take
+                }
+                if (total >= MAX_OUTPUT_CHARS) sink.append("\n… output truncated")
             }
         }
+    }
+
+    private fun captureWorkspace(): Map<String, ByteArray>? {
+        val files = rootDir.walkTopDown().filter { it.isFile && !it.name.startsWith(".tmp") }.toList()
+        if (files.sumOf { it.length() } > MAX_UNDO_BYTES) return null
+        return files.associate { relPathOf(it) to it.readBytes() }
+    }
+
+    private fun pushUndo(snapshot: Map<String, ByteArray>) {
+        undoStack.addLast(snapshot)
+        while (undoStack.size > MAX_UNDO_DEPTH) undoStack.removeFirst()
+    }
+
+    private fun pushUndoSnapshot() {
+        captureWorkspace()?.let { pushUndo(it) }
+    }
+
+    private fun restoreWorkspace(snapshot: Map<String, ByteArray>) {
+        rootDir.walkTopDown().filter { it.isFile }.toList().forEach { file ->
+            if (!snapshot.containsKey(relPathOf(file))) file.delete()
+        }
+        snapshot.forEach { (rel, bytes) ->
+            val file = File(rootDir, rel)
+            file.parentFile?.mkdirs()
+            file.writeBytes(bytes)
+        }
+    }
+
+    private fun undo(): String {
+        val snapshot = undoStack.removeLastOrNull() ?: return "Nothing to undo."
+        restoreWorkspace(snapshot)
+        lastDiffText = "Reverted the last change."
+        return "Reverted the last change."
+    }
+
+    private fun diffSummary(before: Map<String, ByteArray>?): String {
+        if (before == null) return ""
+        val after = captureWorkspace() ?: return ""
+        val added = after.keys - before.keys
+        val removed = before.keys - after.keys
+        val modified = after.keys.filter { key -> before[key]?.contentEquals(after[key]) == false }
+        if (added.isEmpty() && removed.isEmpty() && modified.isEmpty()) return ""
+        return buildString {
+            if (modified.isNotEmpty()) append("modified: ${modified.joinToString(", ")}\n")
+            if (added.isNotEmpty()) append("added: ${added.joinToString(", ")}\n")
+            if (removed.isNotEmpty()) append("deleted: ${removed.joinToString(", ")}\n")
+        }.trimEnd()
+    }
+
+    private fun treeText(): String {
+        val files = listAllFiles()
+        if (files.isEmpty()) return "(empty workspace)"
+        return "~\n" + files.joinToString("\n") { item ->
+            val depth = item.relativePath.count { it == File.separatorChar }
+            val indent = "  ".repeat(depth) + "├─ "
+            if (item.isDirectory) "$indent${item.name}/" else "$indent${item.name} (${item.sizeBytes} B)"
+        }
+    }
+
+    private fun statusText(): String {
+        val files = listAllFiles().filter { !it.isDirectory }
+        return "workspace ~/kelvin_sandbox · ${files.size} files · ${totalSizeBytes()} B · undo steps: ${undoStack.size}"
+    }
 
     fun buildContextSummary(activeFilePath: String?): String {
         val tree = listAllFiles().take(40).joinToString("\n") {
@@ -484,29 +380,25 @@ class SandboxEngine(context: Context) {
         }.toList()
     }
 
-    private fun buildSimpleDiff(path: String, before: String?, after: String?): String = buildString {
-        append("--- $path\n")
-        val oldLines = before?.lines() ?: emptyList()
-        val newLines = after?.lines() ?: emptyList()
-        if (before == null) {
-            newLines.take(12).forEach { append("+ $it\n") }
-        } else if (after == null) {
-            oldLines.take(12).forEach { append("- $it\n") }
-        } else {
-            val max = maxOf(oldLines.size, newLines.size).coerceAtMost(20)
-            for (i in 0 until max) {
-                val o = oldLines.getOrNull(i)
-                val n = newLines.getOrNull(i)
-                if (o != n) {
-                    if (o != null) append("- $o\n")
-                    if (n != null) append("+ $n\n")
-                }
-            }
-        }
-    }.trimEnd()
+    private data class ShellResult(
+        val output: String,
+        val error: String,
+        val exitCode: Int,
+        val timedOut: Boolean
+    )
 
-    private fun splitFirstCommand(input: String): Pair<String, String> {
-        val idx = input.indexOfFirst { it.isWhitespace() }
-        return if (idx == -1) input to "" else input.substring(0, idx) to input.substring(idx).trim()
+    companion object {
+        private const val TIMEOUT_MS = 60_000L
+        private const val MAX_OUTPUT_CHARS = 200_000
+        private const val MAX_UNDO_BYTES = 2_000_000L
+        private const val MAX_UNDO_DEPTH = 30
+
+        private val HELP_TEXT = """
+            Kelvin Code runs a real shell (/system/bin/sh) in ~/kelvin_sandbox.
+            Built-ins:  help · clear · tree · status · diff · undo · ask <prompt>
+            Anything else is a shell command: ls, cat, echo hi > a.txt, grep -r x .,
+            sed, awk, find, wc, mkdir, rm, cp, mv, pipes and redirects all work.
+            Limits: app UID only (no /sdcard, no root), no PTY (no vim/top/REPL).
+        """.trimIndent()
     }
 }
