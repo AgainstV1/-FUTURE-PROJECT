@@ -76,7 +76,10 @@ class LocalModelService : Service() {
         runCatching { wakeLock?.release() }
         wakeLock = null
         serviceScope.cancel()
-        LocalModelEngine.unloadNow()
+        // Keep a load failure visible so the chat can show the real reason.
+        if (LocalModelEngine.state.value !is LocalModelState.Failed) {
+            LocalModelEngine.unloadNow()
+        }
         super.onDestroy()
     }
 

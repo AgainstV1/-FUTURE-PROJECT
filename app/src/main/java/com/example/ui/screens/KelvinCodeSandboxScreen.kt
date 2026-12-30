@@ -36,6 +36,8 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Settings
@@ -380,24 +382,37 @@ fun KelvinCodeSandboxScreen(
 
     if (showModelPickerSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val localModels = selectableModels.filter { it.isDownloadedFile }
+        val apiProviders = selectableModels.filter { it.isApiProvider }
+        var showApiProviders by remember { mutableStateOf(false) }
         ModalBottomSheet(
             onDismissRequest = { showModelPickerSheet = false },
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.background
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-                Text("Select Sandbox Agent Model", style = MaterialTheme.typography.headlineSmall)
+                Text("Model", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "Kelvin never silently switches models. Choose which model answers Agent prompts in this sandbox.",
+                    "Downloaded models run on this device. APIs are optional.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().height(280.dp),
+                    modifier = Modifier.fillMaxWidth().height(300.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(selectableModels, key = { it.id }) { m ->
+                    item { Text("On this device", style = MaterialTheme.typography.labelLarge) }
+                    if (localModels.isEmpty()) {
+                        item {
+                            Text(
+                                "No model downloaded yet. Download one from Models first.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    items(localModels, key = { it.id }) { m ->
                         val selected = m.id == selectedModelId
                         Surface(
                             onClick = {
@@ -418,11 +433,61 @@ fun KelvinCodeSandboxScreen(
                                     Text(m.label, style = MaterialTheme.typography.titleSmall)
                                     Text(m.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                TagBadge(
-                                    text = if (selected) "Active" else m.runtimeStatus,
-                                    emphasized = selected,
-                                    isWarning = !selected && m.runtimeStatus.contains("Needs")
+                                TagBadge(text = if (selected) "Active" else m.runtimeStatus, emphasized = selected)
+                            }
+                        }
+                    }
+                    if (apiProviders.isNotEmpty()) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable { showApiProviders = !showApiProviders },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("API providers (${apiProviders.size})", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                                Icon(
+                                    imageVector = if (showApiProviders) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = if (showApiProviders) "Hide API providers" else "Show API providers"
                                 )
+                            }
+                        }
+                        if (showApiProviders) {
+                            items(apiProviders, key = { it.id }) { m ->
+                                val selected = m.id == selectedModelId
+                                Surface(
+                                    onClick = {
+                                        viewModel.selectModel(m.id)
+                                        showModelPickerSheet = false
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else extra.elevatedCard,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, extra.hairline, RoundedCornerShape(16.dp))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(m.label, style = MaterialTheme.typography.titleSmall)
+                                            Text(
+                                                text = m.baseUrl.ifBlank { m.subtitle },
+                                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = (if (m.isProxy) "Proxy / router" else "Direct"),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        TagBadge(
+                                            text = if (selected) "Active" else m.runtimeStatus,
+                                            emphasized = selected,
+                                            isWarning = !selected && m.runtimeStatus.contains("Needs")
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -434,7 +499,7 @@ fun KelvinCodeSandboxScreen(
                         onOpenSettings()
                     },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("Configure API keys & local servers in Settings") }
+                ) { Text("API keys & endpoints in Settings") }
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }

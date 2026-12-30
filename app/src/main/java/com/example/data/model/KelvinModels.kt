@@ -239,7 +239,13 @@ data class SelectableModel(
     val isDownloadedFile: Boolean = false,
     val providerConfigId: String? = null,
     val apiModelName: String? = null,
-    val runtimeStatus: String = "Ready"
+    val runtimeStatus: String = "Ready",
+    /** Base URL shown in the picker for API providers. */
+    val baseUrl: String = "",
+    /** True when requests go through a router / custom proxy rather than the vendor directly. */
+    val isProxy: Boolean = false,
+    /** True for cloud / API entries; false for models running on this device. */
+    val isApiProvider: Boolean = false
 )
 
 // --- Firestore Sync DTOs (1:1 parity with firestore.rules, no `id` written, no `is`-prefix booleans) ---

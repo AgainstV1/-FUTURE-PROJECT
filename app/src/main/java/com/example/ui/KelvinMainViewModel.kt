@@ -128,23 +128,8 @@ class KelvinMainViewModel(
         dao.observeDownloadedModels()
     ) { provs, downloaded ->
         val list = mutableListOf<SelectableModel>()
-        provs.filter { it.enabled }.forEach { p ->
-            val type = safeEnum(p.providerType, ProviderType.LOCAL_OPENAI)
-            val keyReady = !type.requiresApiKey ||
-                container.keyVault.hasSecret(p.id) ||
-                (type == ProviderType.HUGGINGFACE && container.keyVault.hasHuggingFaceToken())
-            list.add(
-                SelectableModel(
-                    id = "provider:${p.id}",
-                    label = p.displayName,
-                    subtitle = "${p.defaultModelId} · ${if (type == ProviderType.LOCAL_OPENAI) "Local Server" else "BYOK Cloud"}",
-                    isLocal = type == ProviderType.LOCAL_OPENAI,
-                    providerConfigId = p.id,
-                    apiModelName = p.defaultModelId,
-                    runtimeStatus = if (keyReady) "Ready" else "Needs API Key"
-                )
-            )
-        }
+
+        // 1. Models on this device — the only thing a local user needs to pick.
         downloaded.filter { it.status == DownloadStatus.COMPLETED.name }.forEach { m ->
             list.add(
                 SelectableModel(
@@ -153,16 +138,44 @@ class KelvinMainViewModel(
                     subtitle = "${m.fileName} · ${m.format}",
                     isLocal = true,
                     isDownloadedFile = true,
-                    runtimeStatus = "Downloaded weight"
+                    runtimeStatus = if (LocalRuntimeRegistry.isRunnable(m.format, m.localPath)) "On device" else "Unsupported"
                 )
             )
         }
+
+        // 2. Cloud APIs — optional, shown under a fold-out in the picker.
+        //    The loopback "Local Server" provider is not listed: local models are the
+        //    downloaded ones above and llama.cpp runs behind the scenes.
+        provs.filter { it.enabled }.forEach { p ->
+            val type = safeEnum(p.providerType, ProviderType.LOCAL_OPENAI)
+            if (type == ProviderType.LOCAL_OPENAI) return@forEach
+            val keyReady = container.keyVault.hasSecret(p.id) ||
+                (type == ProviderType.HUGGINGFACE && container.keyVault.hasHuggingFaceToken())
+            val customBase = p.baseUrl.trim().trimEnd('/').isNotBlank() &&
+                p.baseUrl.trim().trimEnd('/') != type.defaultBaseUrl.trimEnd('/')
+            val isProxy = type == ProviderType.OPENROUTER || type == ProviderType.HUGGINGFACE || customBase
+            list.add(
+                SelectableModel(
+                    id = "provider:${p.id}",
+                    label = p.displayName,
+                    subtitle = "${p.defaultModelId} · ${p.baseUrl}",
+                    isLocal = false,
+                    providerConfigId = p.id,
+                    apiModelName = p.defaultModelId,
+                    runtimeStatus = if (keyReady) (if (isProxy) "Proxy" else "Direct") else "Needs API key",
+                    baseUrl = p.baseUrl,
+                    isProxy = isProxy,
+                    isApiProvider = true
+                )
+            )
+        }
+
         if (list.isEmpty()) {
             list.add(
                 SelectableModel(
                     id = "local:unconfigured",
                     label = "Choose a model",
-                    subtitle = "Download from Hugging Face or add a key in Settings",
+                    subtitle = "Download a model from Models, or add an API key in Settings",
                     isLocal = true,
                     runtimeStatus = "Setup needed"
                 )
@@ -215,12 +228,58 @@ class KelvinMainViewModel(
         viewModelScope.launch {
             ensureDefaultsSeeded()
             val firstConv = dao.observeConversations().first().firstOrNull()
+            val resolved = resolveModelId(firstConv?.activeModelId)
             if (firstConv != null) {
                 _activeConversationId.value = firstConv.id
-                _selectedModelId.value = firstConv.activeModelId
+                if (firstConv.activeModelId != resolved) {
+                    dao.upsertConversation(firstConv.copy(activeModelId = resolved))
+                }
             }
+            _selectedModelId.value = resolved
             refreshCommunityHub("gguf llm mobile")
         }
+        // A model just finished downloading: pick it if nothing valid is selected yet.
+        viewModelScope.launch {
+            dao.observeDownloadedModels().collect { models ->
+                val current = _selectedModelId.value
+                val stale = current == "local:unconfigured" ||
+                    current.startsWith("provider:prov_ollama") ||
+                    current.startsWith("downloaded:") && models.none { "downloaded:${it.modelKey}" == current && it.status == DownloadStatus.COMPLETED.name }
+                if (stale) {
+                    val candidate = models.firstOrNull {
+                        it.status == DownloadStatus.COMPLETED.name && LocalRuntimeRegistry.isRunnable(it.format, it.localPath)
+                    }
+                    if (candidate != null) selectModel("downloaded:${candidate.modelKey}")
+                }
+            }
+        }
+    }
+
+    /**
+     * Keeps the user's own choice when it still exists, otherwise falls back to a
+     * downloaded model that can run on this device.
+     */
+    private suspend fun resolveModelId(saved: String?): String {
+        val downloaded = dao.observeDownloadedModels().first()
+        val providers = dao.observeProviders().first()
+        val savedUsable = when {
+            saved.isNullOrBlank() -> false
+            saved == "local:unconfigured" -> false
+            saved.startsWith("downloaded:") -> downloaded.any {
+                "downloaded:${it.modelKey}" == saved && it.status == DownloadStatus.COMPLETED.name
+            }
+            saved.startsWith("provider:") -> {
+                val provider = providers.firstOrNull { "provider:${it.id}" == saved }
+                provider != null && safeEnum(provider.providerType, ProviderType.LOCAL_OPENAI) != ProviderType.LOCAL_OPENAI
+            }
+            else -> false
+        }
+        if (savedUsable) return saved!!
+        val local = downloaded.firstOrNull {
+            it.status == DownloadStatus.COMPLETED.name && LocalRuntimeRegistry.isRunnable(it.format, it.localPath)
+        }
+        if (local != null) return "downloaded:${local.modelKey}"
+        return "local:unconfigured"
     }
 
     private fun defaultAdaptation(): AdaptationProfileEntity {
@@ -242,21 +301,13 @@ class KelvinMainViewModel(
                     id = "conv_default",
                     title = "Main Workspace",
                     mode = WorkspaceMode.CHAT.name,
-                    activeModelId = "provider:prov_ollama"
+                    activeModelId = "local:unconfigured"
                 )
             )
         }
         val existingProviders = dao.observeProviders().first()
         if (existingProviders.isEmpty()) {
             listOf(
-                ProviderConfigEntity(
-                    id = "prov_ollama",
-                    providerType = ProviderType.LOCAL_OPENAI.name,
-                    displayName = "Local Ollama / llama.cpp",
-                    baseUrl = ProviderType.LOCAL_OPENAI.defaultBaseUrl,
-                    defaultModelId = "llama3.2:3b",
-                    enabled = true
-                ),
                 ProviderConfigEntity(
                     id = "prov_hf",
                     providerType = ProviderType.HUGGINGFACE.name,
@@ -290,7 +341,6 @@ class KelvinMainViewModel(
                     enabled = true
                 )
             ).forEach { dao.upsertProvider(it) }
-            _selectedModelId.value = "provider:prov_ollama"
         }
         if (dao.observeAdaptation().first() == null) {
             dao.upsertAdaptation(defaultAdaptation())
@@ -507,64 +557,76 @@ class KelvinMainViewModel(
 
             logAction("PROMPT_SENT", "Sent message to $modelLabel in ${mode.label} mode", reversible = true, taskId = taskId)
 
+            // Decide what answers this turn: a downloaded model on this device, or an API provider.
+            val providerConfig = currentModel?.providerConfigId?.let { dao.getProvider(it) }
+            val providerType = providerConfig?.let { safeEnum(it.providerType, ProviderType.LOCAL_OPENAI) }
+            val wantsLocalModel = currentModel == null ||
+                currentModel.isDownloadedFile ||
+                currentModel.providerConfigId == null ||
+                providerConfig == null ||
+                providerType == ProviderType.LOCAL_OPENAI
+
             var localRecord: DownloadedModelEntity? = null
-            if (currentModel == null || currentModel.isDownloadedFile || currentModel.providerConfigId == null) {
-                if (currentModel != null && currentModel.isDownloadedFile) {
-                    val modelKey = currentModel.id.removePrefix("downloaded:")
-                    val record = dao.getDownloadedModel(modelKey)
-                    if (record == null || record.status != DownloadStatus.COMPLETED.name) {
-                        postLocalNote(
-                            convId, modelLabel, mode,
-                            "The downloaded file for **${currentModel.label}** is not on this device any more. Download it again from **Models**."
-                        )
-                        return@launch
+            if (wantsLocalModel) {
+                val downloaded = dao.observeDownloadedModels().first()
+                val wantedKey = if (currentModel?.isDownloadedFile == true) currentModel.id.removePrefix("downloaded:") else null
+                val record = wantedKey?.let { key -> downloaded.firstOrNull { it.modelKey == key } }
+                    ?: downloaded.firstOrNull {
+                        it.status == DownloadStatus.COMPLETED.name && LocalRuntimeRegistry.isRunnable(it.format, it.localPath)
                     }
-                    if (LocalRuntimeRegistry.runtimeFor(record.format, record.localPath) == null) {
-                        postLocalNote(
-                            convId, modelLabel, mode,
-                            "**${currentModel.label}** (${record.format}) cannot run on this device. ${LocalRuntimeRegistry.unsupportedReason(record.format)}"
-                        )
-                        return@launch
-                    }
-                    // Start the background service, then wait for the model to be ready.
-                    LocalModelService.start(container.appContext, record.modelKey)
-                    val settled = withTimeoutOrNull(120_000) {
-                        LocalModelEngine.state.first { state ->
-                            (state is LocalModelState.Ready && state.modelKey == record.modelKey) ||
-                                (state is LocalModelState.Failed && state.modelKey == record.modelKey)
-                        }
-                    }
-                    val state = settled ?: LocalModelEngine.state.value
-                    if (state !is LocalModelState.Ready) {
-                        val reason = (state as? LocalModelState.Failed)?.message
-                            ?: "The model did not finish loading in time."
-                        postLocalNote(
-                            convId, modelLabel, mode,
-                            "Could not start **${currentModel.label}** on this device: $reason"
-                        )
-                        return@launch
-                    }
-                    localRecord = record
-                } else {
+                if (record == null) {
                     postLocalNote(
                         convId, modelLabel, mode,
-                        "No active inference endpoint is configured yet. Tap the **model pill** above to choose a BYOK cloud key (OpenAI, Gemini, Anthropic, Hugging Face) or a local server (Ollama / llama.cpp), or visit **Models** to download from Hugging Face."
+                        "No model is downloaded yet. Open **Models**, download a GGUF or LiteRT model, then pick it here."
                     )
                     return@launch
                 }
+                if (record.status != DownloadStatus.COMPLETED.name) {
+                    postLocalNote(
+                        convId, modelLabel, mode,
+                        "**${record.repoId.substringAfter('/')}** is still downloading (${record.status.lowercase()}). Wait for it to finish, then send again."
+                    )
+                    return@launch
+                }
+                if (LocalRuntimeRegistry.runtimeFor(record.format, record.localPath) == null) {
+                    postLocalNote(
+                        convId, modelLabel, mode,
+                        "**${record.repoId.substringAfter('/')}** (${record.format}) cannot run on this device. ${LocalRuntimeRegistry.unsupportedReason(record.format)}"
+                    )
+                    return@launch
+                }
+                // Start the background service, then wait for the model to be ready.
+                LocalModelService.start(container.appContext, record.modelKey)
+                val settled = withTimeoutOrNull(120_000) {
+                    LocalModelEngine.state.first { state ->
+                        (state is LocalModelState.Ready && state.modelKey == record.modelKey) ||
+                            (state is LocalModelState.Failed && state.modelKey == record.modelKey)
+                    }
+                }
+                val state = settled ?: LocalModelEngine.state.value
+                if (state !is LocalModelState.Ready) {
+                    val reason = (state as? LocalModelState.Failed)?.message
+                        ?: "The model did not finish loading in time."
+                    postLocalNote(
+                        convId, modelLabel, mode,
+                        "Could not start **${record.repoId.substringAfter('/')}** on this device: $reason"
+                    )
+                    return@launch
+                }
+                localRecord = record
             }
 
             val provider = if (localRecord != null) {
                 ProviderConfigEntity(
                     id = "kelvin_local_engine",
                     providerType = ProviderType.LOCAL_OPENAI.name,
-                    displayName = "Kelvin local engine",
+                    displayName = "Local model",
                     baseUrl = "http://127.0.0.1:${LocalModelEngine.port ?: LocalModelServer.DEFAULT_PORT}/v1/",
                     defaultModelId = localRecord.fileName,
                     enabled = true
                 )
             } else {
-                dao.getProvider(currentModel?.providerConfigId ?: "") ?: return@launch
+                providerConfig ?: return@launch
             }
             _isSending.value = true
             try {

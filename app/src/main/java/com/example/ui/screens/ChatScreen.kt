@@ -33,6 +33,8 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Lock
@@ -79,6 +81,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.localai.LocalModelEngine
+import com.example.data.localai.LocalModelState
 import com.example.data.model.ChatMessageEntity
 import com.example.data.model.ExecutionMode
 import com.example.data.model.MessageRole
@@ -430,9 +434,14 @@ fun ChatScreen(
         }
     }
 
-    // Manual Model Picker Sheet (Q4, Q5: Manual delegation, never silent)
+    // Model picker: downloaded models first; API providers folded underneath.
     if (showModelPicker) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val localModels = selectableModels.filter { it.isDownloadedFile }
+        val apiProviders = selectableModels.filter { it.isApiProvider }
+        var showApiProviders by remember { mutableStateOf(false) }
+        val localModelState by LocalModelEngine.state.collectAsStateWithLifecycle()
+
         ModalBottomSheet(
             onDismissRequest = onDismissModelPicker,
             sheetState = sheetState,
@@ -443,19 +452,33 @@ fun ChatScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
             ) {
-                Text("Select Responding Model", style = MaterialTheme.typography.headlineSmall)
+                Text("Model", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "Kelvin never silently switches models. You choose who replies on each turn.",
+                    "Downloaded models run on this device. APIs are optional.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(14.dp))
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().height(340.dp),
+                    modifier = Modifier.fillMaxWidth().height(360.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(selectableModels, key = { it.id }) { m ->
+                    item {
+                        Text("On this device", style = MaterialTheme.typography.labelLarge)
+                    }
+                    if (localModels.isEmpty()) {
+                        item {
+                            Text(
+                                "No model downloaded yet. Download one from Models, then pick it here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    items(localModels, key = { it.id }) { m ->
                         val selected = m.id == selectedModelId
+                        val ready = localModelState as? LocalModelState.Ready
+                        val running = ready != null && "downloaded:${ready.modelKey}" == m.id
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = if (selected) MaterialTheme.colorScheme.primaryContainer else extra.elevatedCard,
@@ -478,8 +501,74 @@ fun ChatScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 if (selected) {
                                     Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
-                                } else {
-                                    TagBadge(m.runtimeStatus, isWarning = m.runtimeStatus.contains("Needs"))
+                                } else if (running) {
+                                    TagBadge("Running", emphasized = true)
+                                }
+                            }
+                        }
+                    }
+
+                    if (apiProviders.isNotEmpty()) {
+                        item {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable { showApiProviders = !showApiProviders },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("API providers (${apiProviders.size})", style = MaterialTheme.typography.labelLarge)
+                                    Text(
+                                        "Bring your own key — OpenAI, Gemini, Anthropic, Hugging Face, OpenRouter",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (showApiProviders) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = if (showApiProviders) "Hide API providers" else "Show API providers"
+                                )
+                            }
+                        }
+                        if (showApiProviders) {
+                            items(apiProviders, key = { it.id }) { m ->
+                                val selected = m.id == selectedModelId
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else extra.elevatedCard,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, extra.hairline, RoundedCornerShape(18.dp))
+                                        .clickable {
+                                            viewModel.selectModel(m.id)
+                                            onDismissModelPicker()
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(m.label, style = MaterialTheme.typography.titleSmall)
+                                            Text(
+                                                text = m.baseUrl.ifBlank { m.subtitle },
+                                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = (if (m.isProxy) "Proxy / router · " else "Direct · ") + m.apiModelName.orEmpty(),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        if (selected) {
+                                            Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
+                                        } else {
+                                            TagBadge(m.runtimeStatus, isWarning = m.runtimeStatus.contains("Needs"))
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -493,14 +582,14 @@ fun ChatScreen(
                             onOpenModels()
                         },
                         modifier = Modifier.weight(1f)
-                    ) { Text("Browse HF") }
+                    ) { Text("Download a model") }
                     OutlinedButton(
                         onClick = {
                             onDismissModelPicker()
                             onOpenSettings()
                         },
                         modifier = Modifier.weight(1f)
-                    ) { Text("Settings / Key") }
+                    ) { Text("API keys") }
                 }
                 Spacer(modifier = Modifier.height(24.dp))
             }
