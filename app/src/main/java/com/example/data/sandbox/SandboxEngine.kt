@@ -179,15 +179,15 @@ class SandboxEngine(context: Context) {
 
             when (head) {
                 "clear", "cls" -> return@withContext SandboxCommandResult(emptyList(), clearBuffer = true)
-                "help" -> return@withContext SandboxCommandResult(listOf(echo, TerminalEntry(TerminalLineKind.OUTPUT, HELP_TEXT)))
-                "tree" -> return@withContext SandboxCommandResult(listOf(echo, TerminalEntry(TerminalLineKind.OUTPUT, treeText())))
-                "status" -> return@withContext SandboxCommandResult(listOf(echo, TerminalEntry(TerminalLineKind.OUTPUT, statusText())))
-                "diff" -> return@withContext SandboxCommandResult(listOf(echo, TerminalEntry(TerminalLineKind.DIFF, lastDiffText)))
-                "undo" -> return@withContext SandboxCommandResult(listOf(echo, TerminalEntry(TerminalLineKind.SUCCESS, undo())))
+                "help" -> return@withContext SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.OUTPUT, text = HELP_TEXT)))
+                "tree" -> return@withContext SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.OUTPUT, text = treeText())))
+                "status" -> return@withContext SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.OUTPUT, text = statusText())))
+                "diff" -> return@withContext SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.DIFF, text = lastDiffText)))
+                "undo" -> return@withContext SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.SUCCESS, text = undo())))
                 "ask", "/ask" -> {
                     val prompt = trimmed.substringAfter(' ').trim()
                     return@withContext if (prompt.isBlank()) {
-                        SandboxCommandResult(listOf(echo, TerminalEntry(TerminalLineKind.ERROR, "Usage: ask <instruction>")))
+                        SandboxCommandResult(listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "Usage: ask <instruction>")))
                     } else {
                         SandboxCommandResult(listOf(echo), askAgentPrompt = prompt)
                     }
@@ -202,7 +202,7 @@ class SandboxEngine(context: Context) {
                 val target = resolveSafe(dirArg)
                 if (target == null || !target.isDirectory) {
                     return@withContext SandboxCommandResult(
-                        listOf(echo, TerminalEntry(TerminalLineKind.ERROR, "cd: no such directory: $dirArg"))
+                        listOf(echo, TerminalEntry(kind = TerminalLineKind.ERROR, text = "cd: no such directory: $dirArg"))
                     )
                 }
                 currentDir = target
@@ -217,12 +217,12 @@ class SandboxEngine(context: Context) {
             val result = runShell(command)
 
             val entries = mutableListOf(echo)
-            if (result.output.isNotBlank()) entries.add(TerminalEntry(TerminalLineKind.OUTPUT, result.output))
-            if (result.error.isNotBlank()) entries.add(TerminalEntry(TerminalLineKind.ERROR, result.error))
+            if (result.output.isNotBlank()) entries.add(TerminalEntry(kind = TerminalLineKind.OUTPUT, text = result.output))
+            if (result.error.isNotBlank()) entries.add(TerminalEntry(kind = TerminalLineKind.ERROR, text = result.error))
             if (result.timedOut) {
-                entries.add(TerminalEntry(TerminalLineKind.ERROR, "Timed out after ${TIMEOUT_MS / 1000}s — stopped."))
+                entries.add(TerminalEntry(kind = TerminalLineKind.ERROR, text = "Timed out after ${TIMEOUT_MS / 1000}s — stopped."))
             } else if (result.exitCode != 0 && result.error.isBlank()) {
-                entries.add(TerminalEntry(TerminalLineKind.ERROR, "exit ${result.exitCode}"))
+                entries.add(TerminalEntry(kind = TerminalLineKind.ERROR, text = "exit ${result.exitCode}"))
             }
             val changes = diffSummary(before)
             if (changes.isNotBlank()) lastDiffText = changes
