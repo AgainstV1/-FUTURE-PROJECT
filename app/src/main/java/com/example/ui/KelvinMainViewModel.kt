@@ -569,7 +569,7 @@ class KelvinMainViewModel(
             var localRecord: DownloadedModelEntity? = null
             if (wantsLocalModel) {
                 val downloaded = dao.observeDownloadedModels().first()
-                val wantedKey = if (currentModel?.isDownloadedFile == true) currentModel.id.removePrefix("downloaded:") else null
+                val wantedKey = if (currentModel != null && currentModel.isDownloadedFile) currentModel.id.removePrefix("downloaded:") else null
                 val record = wantedKey?.let { key -> downloaded.firstOrNull { it.modelKey == key } }
                     ?: downloaded.firstOrNull {
                         it.status == DownloadStatus.COMPLETED.name && LocalRuntimeRegistry.isRunnable(it.format, it.localPath)
@@ -628,6 +628,13 @@ class KelvinMainViewModel(
             } else {
                 providerConfig ?: return@launch
             }
+            val activeModel = currentModel ?: SelectableModel(
+                id = "kelvin_local_engine",
+                label = localRecord?.repoId?.substringAfter('/') ?: "Local model",
+                subtitle = localRecord?.fileName.orEmpty(),
+                isLocal = true,
+                isDownloadedFile = true
+            )
             _isSending.value = true
             try {
                 val history = dao.getMessagesForConversation(convId)
@@ -642,7 +649,7 @@ class KelvinMainViewModel(
                 }
                 when (val res = container.inferenceRouter.generateReply(
                     provider = provider,
-                    modelName = currentModel.apiModelName ?: provider.defaultModelId,
+                    modelName = activeModel.apiModelName ?: provider.defaultModelId,
                     history = history,
                     systemPrompt = systemPrompt
                 )) {
@@ -653,7 +660,7 @@ class KelvinMainViewModel(
                                 conversationId = convId,
                                 role = if (prefs.value.agentEnabled) MessageRole.AGENT.name else MessageRole.ASSISTANT.name,
                                 content = res.text,
-                                modelLabel = currentModel.label,
+                                modelLabel = activeModel.label,
                                 executionMode = mode.name
                             )
                         )
@@ -673,29 +680,29 @@ class KelvinMainViewModel(
                                     goal = text.removePrefix("/goal").trim(),
                                     status = AgentTaskStatus.COMPLETED.name,
                                     priority = 2,
-                                    cloudTask = !currentModel.isLocal,
-                                    protectedFlag = !currentModel.isLocal,
-                                    assignedModelId = currentModel.id
+                                    cloudTask = !activeModel.isLocal,
+                                    protectedFlag = !activeModel.isLocal,
+                                    assignedModelId = activeModel.id
                                 )
                             )
                         }
-                        logAction("REPLY_RECEIVED", "Received reply from ${currentModel.label}", reversible = true, taskId = taskId)
+                        logAction("REPLY_RECEIVED", "Received reply from ${activeModel.label}", reversible = true, taskId = taskId)
                     }
                     is InferenceResult.OutageOrError -> {
-                        _pendingOutage.value = PendingOutageState(currentModel.label, res.message, text)
+                        _pendingOutage.value = PendingOutageState(activeModel.label, res.message, text)
                         dao.upsertMessage(
                             ChatMessageEntity(
                                 id = "msg_${UUID.randomUUID().toString().take(8)}",
                                 conversationId = convId,
                                 role = MessageRole.SYSTEM.name,
                                 content = res.message,
-                                modelLabel = currentModel.label,
+                                modelLabel = activeModel.label,
                                 executionMode = mode.name,
                                 status = MessageStatus.ERROR.name
                             )
                         )
                         logAvoidEntry(
-                            "${currentModel.label} request paused",
+                            "${activeModel.label} request paused",
                             res.message.take(240),
                             "Kept original model selected (no silent substitution). User decides to retry or switch."
                         )
